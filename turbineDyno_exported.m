@@ -10,7 +10,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
     properties (Access = public)
         UIFigure                     matlab.ui.Figure
         LivedisplaySettings          matlab.ui.container.Panel
-        clearPlotsButton             matlab.ui.control.Button
+        resetButton                  matlab.ui.control.Button
         rezeroButton                 matlab.ui.control.Button
         zeroDurationInput            matlab.ui.control.NumericEditField
         zerodurationsEditFieldLabel  matlab.ui.control.Label
@@ -57,9 +57,10 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         filepath = pwd
 
         % FIFO buffers
-        timestampsFIFOBuffer
-        forcesFIFOBuffer
-        momentsFIFOBuffer
+        timestampsFIFOBuffer  = []
+        zeroDataFIFOBuffer    = []
+        forcesFIFOBuffer      = []
+        momentsFIFOBuffer     = []
 
         % zero data
         zeroData
@@ -71,7 +72,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         calibLoadcell = ones(6,6)
 
         % flags
-        isTakingNewZero
+        isReqestedNewZero = false;
+        isZeroTaken       = false;
     end
     
     % User functions + callbacks
@@ -90,10 +92,33 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             loadcellData = (app.calibLoadcell*rawData(:,1:6)')'; 
 
             % update buffer size and store raw data in buffer
-            buffersize = round(app.DAQ.Rate * app.liveViewTimeWindow) + 1;
-            app.timestampsFIFOBuffer = storeFIFO(app, app.timestampsFIFOBuffer, buffersize, timestamps);
-            app.forcesFIFOBuffer     = storeFIFO(app, app.forcesFIFOBuffer,  buffersize, loadcellData(:,1:3)) ;
-            app.momentsFIFOBuffer    = storeFIFO(app, app.momentsFIFOBuffer, buffersize, loadcellData(:,4:6)) ;
+            buffersize = round(app.DAQ.Rate * app.liveDisplayTimeWindowInput.Value) + 1;
+            [app.timestampsFIFOBuffer,~] = storeFIFO(app, app.timestampsFIFOBuffer, buffersize, timestamps);
+            [app.forcesFIFOBuffer,~]     = storeFIFO(app, app.forcesFIFOBuffer,     buffersize, loadcellData(:,1:3)) ;
+            [app.momentsFIFOBuffer,~]    = storeFIFO(app, app.momentsFIFOBuffer,    buffersize, loadcellData(:,4:6)) ;
+            
+            % if a new zero is requested, process rawData buffer
+            if app.isReqestedNewZero 
+                zeroDataBufferSize = round(app.DAQ.Rate * app.zeroDurationInput.Value) + 1;
+                [app.zeroDataFIFOBuffer,isZeroBufferFull] = storeFIFO(app, app.zeroDataFIFOBuffer,  zeroDataBufferSize, rawData); 
+                if isZeroBufferFull
+                    % voltage zeros                    
+                    app.zeroData = mean(app.zeroDataFIFOBuffer,1);       
+                    app.zeroDataPrev = app.zeroData;
+
+                    % dimensional zeros                    
+                    app.loadCellZero = (app.calibLoadcell*(app.zeroData(1:6)'))';
+                    app.loadCellZeroPrev = app.loadCellZero;
+
+                    % update status and reset flags
+                    app.statusMsgBox.Value = "Updating zero offsets DONE";
+                    app.isReqestedNewZero  = false;
+                    app.isZeroTaken        = true;
+
+                    % flush buffer
+                    app.zeroDataFIFOBuffer = [];
+                end
+            end
             
             % update live plots      
             forcesYData  = app.forcesFIFOBuffer  - app.loadCellZero(1:3);
@@ -120,7 +145,12 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         end
 
         % Store in FIFO Buffer - code from LiveDataAcquisition.mlapp example
-        function data = storeFIFO(~, data, buffersize, datablock)            
+        function [data, isBufferFull] = storeFIFO(~, data, buffersize, datablock)
+
+            % assume the buffer is not full to start. Set to false in cases,
+            % where the buffer is confirmed to be not full
+            isBufferFull = true;
+
             % If the data size is greater than the buffer size, keep only the
             % the latest "buffer size" worth of data
             % This can occur if the buffer size is changed to a lower value during acquisition
@@ -149,6 +179,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                     % data block results in a size smaller than or equal to the buffer size.
                     % (if (size(data,1) < buffersize) && (size(data,1)+size(datablock,1) <= buffersize))
                     data = [data; datablock];
+                    isBufferFull = false;
                 end
             else
                 % Data block size (number of rows) is larger than or equal to buffer size
@@ -163,16 +194,16 @@ classdef turbineDyno_exported < matlab.apps.AppBase
 
         % Code that executes after component creation
         function startup(app)
-            app.statusMsgBox.Value = "Starting turbine dyno program"; pause(2);            
+            app.statusMsgBox.Value = "Starting turbine dyno program"; pause(2);
             
             % update gui elements with default values
-            app.statusMsgBox.Value = "Setting default values"; pause(2); 
+            app.statusMsgBox.Value = "Setting default values";  pause(2)
             app.zeroDurationInput.Value          = app.zeroMeasureTimeSec;
             app.liveDisplayDensityInput.Value    = app.plotPointDensity;
             app.liveDisplayTimeWindowInput.Value = app.liveViewTimeWindow;
 
             % initialize and configure daq object and callback functions
-            app.statusMsgBox.Value = "Initializing DAQ"; pause(2);
+            app.statusMsgBox.Value = "Initializing DAQ"; pause(2)
             dq = daq("ni");
             dq.Rate = app.sampleRate;
             dq.ScansAvailableFcnCount = round(app.sampleRate./app.scansAvaiableCallbackRate);
@@ -188,33 +219,32 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             startupZeroResponse = uiconfirm(app.UIFigure,"Do you want to take a zero measurement? (" + num2str(app.zeroMeasureTimeSec) + " sec)","Startup zero");
             if strcmp(startupZeroResponse,"OK")         
                 app.statusMsgBox.Value = "Zero measurements STARTED (" + num2str(app.zeroMeasureTimeSec) + " sec)";
-                [zeroDataStart,zeroDataTime,~] = read(dq,seconds(app.zeroMeasureTimeSec),"OutputFormat","Matrix");
+                [zeroDataStart,~,~] = read(dq,seconds(app.zeroMeasureTimeSec),"OutputFormat","Matrix");
                 app.zeroData = mean(zeroDataStart,1);                
-                app.statusMsgBox.Value = "Zero measurements DONE"; pause(2)
+                app.statusMsgBox.Value = "Zero measurements DONE"; 
+                app.isZeroTaken = true;
             else                
-                [zeroDataStart,zeroDataTime,~] = read(dq,seconds(0.1),"OutputFormat","Matrix");
-                zeroDataStart = zeros(size(zeroDataStart));
-                app.zeroData = mean(zeroDataStart);        
-                app.statusMsgBox.Value = "Zero measurements SKIPPED"; pause(2)
+                app.zeroData = zeros(1,numel(dq.Channels));        
+                app.statusMsgBox.Value = "Zero measurements SKIPPED"; 
+                app.isZeroTaken = false;
             end
             app.zeroDataPrev = app.zeroData;
             
-            % create graphical objects, 
-            % if zero was taken, this will also update the plots momentarily
-            app.livePlotForce  = plot(app.axesLiveForces,zeroDataTime,zeroDataStart(:,1:3));
+            % create graphical objects
+            app.livePlotForce  = plot(app.axesLiveForces,nan(1,1),nan(1,3));
             legend(app.axesLiveForces,{'Fx','Fy','Fz'})
-            app.livePlotMoment = plot(app.axesLiveMoments,zeroDataTime,zeroDataStart(:,4:6));
+            app.livePlotMoment = plot(app.axesLiveMoments,nan(1,1),nan(1,3));
             legend(app.axesLiveMoments,{'Mx','My','Mz'})
 
             % load calibration files
-            app.statusMsgBox.Value = "Loading calibrations..."; pause(2) 
+            app.statusMsgBox.Value = "Loading calibrations..."; pause(2)
             try
                 tempCalib = load(pwd+"\sensorCalibrations.mat");
                 app.calibLoadcell = tempCalib.FT40312;
-                app.statusMsgBox.Value = "Loading calibrations DONE"; pause(2)  
+                app.statusMsgBox.Value = "Loading calibrations DONE"; pause(2)
             catch exception
                 uialert(app.UIFigure, exception.message, 'Calibration load error');
-                app.statusMsgBox.Value = "Loading calibrations FAILED."; pause(2)  
+                app.statusMsgBox.Value = "Loading calibrations FAILED."; pause(2)
             end
             
             % compute dimensional zeros
@@ -224,7 +254,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             % start background data acquisition
             try
                 start(dq,'continuous');
-                app.statusMsgBox.Value = "Live data acquisition started"; pause(2)
+                app.statusMsgBox.Value = "Live data acquisition started"; 
             catch exception                    
                 uialert(app.UIFigure, exception.message, 'Start error');     
                 app.statusMsgBox.Value = "Live data acquisition start error";
@@ -238,7 +268,6 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             if strcmp(closeResponse,"OK")
                 app.statusMsgBox.Value = "Quitting program";
-                pause(3)
                 stop(app.DAQ)
                 delete(app.DAQ)
                 delete(app)
@@ -284,27 +313,42 @@ classdef turbineDyno_exported < matlab.apps.AppBase
 
         % Button pushed function: rezeroButton
         function rezeroButtonPushed(app, event)
-            % voltage zeros 
-            app.zeroData = app.zeroDataPrev;
-
-            % dimensional zeros
-            app.loadCellZero = app.loadCellZeroPrev;
-
-            app.statusMsgBox.Value = "Reapplied zero to plots";
+            if app.isZeroTaken
+                % voltage zeros 
+                app.zeroData = app.zeroDataPrev;
+    
+                % dimensional zeros
+                app.loadCellZero = app.loadCellZeroPrev;
+    
+                app.statusMsgBox.Value = "Reapplied zero to plots";
+            else
+                app.statusMsgBox.Value = "Take zero offset measurement first";
+            end
         end
 
-        % Button pushed function: clearPlotsButton
-        function clearPlotsButtonPushed(app, event)
+        % Button pushed function: resetButton
+        function resetButtonPushed(app, event)
             % flush buffers
             app.timestampsFIFOBuffer = [];
             app.forcesFIFOBuffer     = [];
             app.momentsFIFOBuffer    = [];
-            app.statusMsgBox.Value = "Cleared plots and flushed all buffers";
+            app.zeroDataFIFOBuffer   = [];
+            app.isZeroTaken          = false;
+
+            % reset zeros
+            app.zeroData = zeros(1,numel(app.DAQ.Channels));
+            app.zeroDataPrev = app.zeroData;
+            app.loadCellZero = (app.calibLoadcell*(app.zeroData(1:6)'))';
+            app.loadCellZeroPrev = app.loadCellZero;
+
+            app.statusMsgBox.Value   = "Reset complete";
         end
 
         % Button pushed function: newzeroButton
         function newzeroButtonPushed(app, event)
-            app.isTakingNewZero = true;
+            app.zeroDataFIFOBuffer = [];
+            app.isReqestedNewZero  = true;
+            app.statusMsgBox.Value = "Updating zero offsets";            
         end
     end
 
@@ -442,15 +486,15 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.rezeroButton.Position = [286 38 61 28];
             app.rezeroButton.Text = 'Rezero';
 
-            % Create clearPlotsButton
-            app.clearPlotsButton = uibutton(app.LivedisplaySettings, 'push');
-            app.clearPlotsButton.ButtonPushedFcn = createCallbackFcn(app, @clearPlotsButtonPushed, true);
-            app.clearPlotsButton.BackgroundColor = [1 0 0];
-            app.clearPlotsButton.FontSize = 18;
-            app.clearPlotsButton.FontWeight = 'bold';
-            app.clearPlotsButton.FontColor = [1 1 1];
-            app.clearPlotsButton.Position = [850 6 129 57];
-            app.clearPlotsButton.Text = 'Clear + flush';
+            % Create resetButton
+            app.resetButton = uibutton(app.LivedisplaySettings, 'push');
+            app.resetButton.ButtonPushedFcn = createCallbackFcn(app, @resetButtonPushed, true);
+            app.resetButton.BackgroundColor = [1 0 0];
+            app.resetButton.FontSize = 18;
+            app.resetButton.FontWeight = 'bold';
+            app.resetButton.FontColor = [1 1 1];
+            app.resetButton.Position = [850 6 129 57];
+            app.resetButton.Text = 'RESET';
 
             % Show the figure after all components are created
             app.UIFigure.Visible = 'on';
