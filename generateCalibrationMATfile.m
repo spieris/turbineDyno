@@ -1,5 +1,5 @@
 % -------------------------------------------------------------------------
-% Convert .cal files to .mat files for use with live view program
+% Create a mat file containing sensor calibrations and other settings  
 % Based on Peiran's live data acquisition code
 %
 % Supun Pieris
@@ -37,4 +37,9 @@ FT40312 = matrix;
 TM308 = 1000 / 250.205; % from calibration certificate
 T22   = 1;              % from product data sheet
 
-save("sensorCalibrations.mat","FT40312","TM308","T22")
+%% ENCODERS
+
+TM308ppr = 60;
+ITD69ppr = 1024; 
+
+save("sensorCalibrations.mat","FT40312","TM308","T22","TM308ppr", "ITD69ppr");
