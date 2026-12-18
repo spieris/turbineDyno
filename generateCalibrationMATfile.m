@@ -8,7 +8,11 @@
 
 close; clear; clc;
 
-filename = "FT40312.cal";
+%% LOAD CELL
+
+% Note calibration file can be downloaded from the ATI website if lost using the load cell serial number
+
+filename = "FT40312.cal"; 
 doc = xmlread(filename);
 axisNodes = doc.getElementsByTagName("UserAxis");
 axisCount = axisNodes.getLength();
@@ -28,4 +32,9 @@ end
 
 FT40312 = matrix;
 
-save("sensorCalibrations.mat","FT40312")
+%% TORQUE SENSORS
+
+TM308 = 1000 / 250.205; % from calibration certificate
+T22   = 1;              % from product data sheet
+
+save("sensorCalibrations.mat","FT40312","TM308","T22")
