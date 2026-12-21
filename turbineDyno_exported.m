@@ -57,25 +57,28 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         
         % encoders
         encoderInDev    = "Dev3";
-        encoderInCh     = "ctr1";
-        encoderInSignal = "Position";
+        encoderInCh     = "ctr0"; % connect A or B to PFI8
+        encoderInSignal = "EdgeCount";
+        encoderInActiveEdge = "Rising";
         encoderOutDev    = "Dev3";
-        encoderOutCh     = "ctr0";
-        encoderOutSignal = "Position";
-        
+        encoderOutCh     = "ctr1"; % connect A or B to PFI3
+        encoderOutSignal = "EdgeCount";
+        encoderOutActiveEdge = "Rising";
+
         % calibrations and sensor properties
         calibLoadcell  = ones(6,6)
         calibTorqueIn  = 1
         calibTorqueOut = 1         
-        encoderInPPR    = [];
-        encoderOutPPR    = [];
+        encoderInPPR    = 1;
+        encoderOutPPR    = 1;
 
         % live plots and default settings
         livePlotForce
         livePlotMoment
         livePlotTorque
         livePlotSpeed
-        plotPointDensity   = 10 % set this to 10% of sampleRate as default
+        livePlotEfficiency
+        plotPointDensity   = [] % set this to 10% of sampleRate in startupfcn
         liveViewTimeWindow = 10 % [s]
         zeroMeasureTimeSec = 10 % [sec]
 
@@ -86,8 +89,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         momentsFIFOBuffer    = []
         torqueInFIFOBuffer   = []
         torqueOutFIFOBuffer  = []
-        encoderInFIFOBuffer  = [];
-        encoderOutFIFOBuffer = [];
+        speedInFIFOBuffer    = [];
+        speedOutFIFOBuffer   = [];
 
         % zero data
         zeroData
@@ -116,23 +119,27 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             % read in data
             [rawData,timestamps,~] = read(src, src.ScansAvailableFcnCount, 'OutputFormat','Matrix');
             
-            % apply calibrations
+            % apply calibrations/process
             loadcellData = (app.calibLoadcell*rawData(:,1:6)')'; 
             torqueInData = app.calibTorqueIn*rawData(:,7);
             torqueOutData = app.calibTorqueOut*rawData(:,8);
-            encoderInData  = rawData(:,10);
-            encoderOutData = rawData(:,11);            
-
-            % update buffer size and store raw data in buffer
+            dCountsIn  = rawData(end,10) - rawData(1,10);
+            dCountsOut = rawData(end,11) - rawData(1,11);
+            dtime      = timestamps(end)-timestamps(1);
+            countConvertMatrix = 60*ones(size(timestamps));
+            speedInData  = countConvertMatrix*dCountsIn/(app.encoderInPPR*dtime);
+            speedOutData = countConvertMatrix*dCountsOut/(app.encoderOutPPR*dtime);      
+            
+            % update buffer size and store data in buffers
             buffersize = round(app.DAQ.Rate * app.liveDisplayTimeWindowInput.Value) + 1;
             [app.timestampsFIFOBuffer,~] = storeFIFO(app, app.timestampsFIFOBuffer, buffersize, timestamps);
             [app.forcesFIFOBuffer,~]     = storeFIFO(app, app.forcesFIFOBuffer,     buffersize, loadcellData(:,1:3)) ;
             [app.momentsFIFOBuffer,~]    = storeFIFO(app, app.momentsFIFOBuffer,    buffersize, loadcellData(:,4:6)) ;
             [app.torqueInFIFOBuffer,~]   = storeFIFO(app, app.torqueInFIFOBuffer,   buffersize, torqueInData);
             [app.torqueOutFIFOBuffer,~]  = storeFIFO(app, app.torqueOutFIFOBuffer,  buffersize, torqueOutData);
-            [app.encoderInFIFOBuffer,~] = storeFIFO(app, app.encoderInFIFOBuffer,   buffersize, encoderInData);
-            [app.encoderOutFIFOBuffer,~] = storeFIFO(app, app.encoderOutFIFOBuffer, buffersize, encoderOutData);
-        
+            [app.speedInFIFOBuffer,~]  = storeFIFO(app, app.speedInFIFOBuffer,  buffersize, speedInData);
+            [app.speedOutFIFOBuffer,~] = storeFIFO(app, app.speedOutFIFOBuffer, buffersize, speedOutData);
+            
             % if a new zero is requested, create, fill, and process zero data buffer
             if app.isReqestedNewZero 
                 zeroDataBufferSize = round(app.DAQ.Rate * app.zeroDurationInput.Value) + 1;
@@ -158,26 +165,30 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             end
             
             % update live plots
-            forcesYData    = app.forcesFIFOBuffer    - app.loadCellZero(1:3);
-            momentsYData   = app.momentsFIFOBuffer   - app.loadCellZero(4:6);
-            torqueInYData  = app.torqueInFIFOBuffer  - app.torqueInZero;
-            torqueOutYData = app.torqueOutFIFOBuffer - app.torqueOutZero;
-            encoderInYData = app.encoderInFIFOBuffer;
-            encoderOutYData = app.encoderOutFIFOBuffer;
+            forcesYData     = app.forcesFIFOBuffer    - app.loadCellZero(1:3);
+            momentsYData    = app.momentsFIFOBuffer   - app.loadCellZero(4:6);
+            torqueInYData   = app.torqueInFIFOBuffer  - app.torqueInZero;
+            torqueOutYData  = app.torqueOutFIFOBuffer - app.torqueOutZero;
+            speedInYData    = app.speedInFIFOBuffer;
+            speedOutYData   = app.speedOutFIFOBuffer;
+            efficiencyYData = abs(torqueOutYData.*speedOutYData./torqueInYData./speedInYData);
+            efficiencyYData(isnan(efficiencyYData)) = 0; % there is a potential for dividing by zero when not running turbine
             for index = 1:numel(app.livePlotForce)
                 set(app.livePlotForce(index),  'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
                                                'YData', forcesYData(1:app.plotPointDensity:end,index));
                 set(app.livePlotMoment(index), 'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
                                                'YData', momentsYData(1:app.plotPointDensity:end,index));
             end
-            set(app.livePlotTorque(1),'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
-                                      'YData', torqueInYData(1:app.plotPointDensity:end));
-            set(app.livePlotTorque(2),'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
-                                      'YData', torqueOutYData(1:app.plotPointDensity:end));
-            set(app.livePlotSpeed(1),'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
-                                     'YData', encoderInYData(1:app.plotPointDensity:end))
-            set(app.livePlotSpeed(2),'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
-                                     'YData', encoderOutYData(1:app.plotPointDensity:end))
+            set(app.livePlotTorque(1), 'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
+                                       'YData', torqueInYData(1:app.plotPointDensity:end));
+            set(app.livePlotTorque(2), 'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
+                                       'YData', torqueOutYData(1:app.plotPointDensity:end));
+            set(app.livePlotSpeed(1),  'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
+                                       'YData', speedInYData(1:app.plotPointDensity:end));
+            set(app.livePlotSpeed(2),  'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
+                                       'YData', speedOutYData(1:app.plotPointDensity:end));
+            set(app.livePlotEfficiency,'XData', app.timestampsFIFOBuffer(1:app.plotPointDensity:end), ...
+                                       'YData', efficiencyYData(1:app.plotPointDensity:end));
 
             % update plot limits
             timeBounds    = [app.timestampsFIFOBuffer(1), app.timestampsFIFOBuffer(end)];
@@ -185,17 +196,22 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             forcesBounds  = 1.05*[-forcesAbsMax,forcesAbsMax];
             momentsAbsMax = max(abs(momentsYData(:)));
             momentsBounds = 1.05*[-momentsAbsMax,momentsAbsMax];
-            torquesAbsMax  = max(abs([torqueInYData,torqueOutYData]),[],'all');
-            torquesBounds  = 1.05*[-torquesAbsMax,torquesAbsMax];
+            speedsAbsMax  = max(abs([speedInYData,speedOutYData]),[],'all');
+            speedsBounds  = 1.05*[-1,speedsAbsMax+1];
+            torquesAbsMax = max(abs([torqueInYData,torqueOutYData]),[],'all');
+            torquesBounds = 1.05*[-torquesAbsMax,torquesAbsMax];
             if numel(app.timestampsFIFOBuffer) > 1
-                xlim(app.axesLiveForces,  timeBounds)               
-                xlim(app.axesLiveMoments, timeBounds)  
-                xlim(app.axesLiveTorques, timeBounds)
-                xlim(app.axesLiveSpeeds, timeBounds)     
+                xlim(app.axesLiveForces,     timeBounds)               
+                xlim(app.axesLiveMoments,    timeBounds)  
+                xlim(app.axesLiveTorques,    timeBounds)
+                xlim(app.axesLiveSpeeds,     timeBounds)
+                xlim(app.axesLiveEfficiency, timeBounds) 
             end
-            ylim(app.axesLiveForces,  forcesBounds)
-            ylim(app.axesLiveMoments, momentsBounds)
-            ylim(app.axesLiveTorques, torquesBounds)
+            ylim(app.axesLiveForces,     forcesBounds)
+            ylim(app.axesLiveMoments,    momentsBounds)
+            ylim(app.axesLiveTorques,    torquesBounds)
+            ylim(app.axesLiveSpeeds,     speedsBounds)
+            ylim(app.axesLiveEfficiency, [-0.2,1.2])
         end
 
         % Store in FIFO Buffer - code from LiveDataAcquisition.mlapp example
@@ -249,8 +265,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.zeroDataFIFOBuffer   = [];
             app.torqueInFIFOBuffer   = [];
             app.torqueOutFIFOBuffer  = [];
-            app.encoderInFIFOBuffer = [];
-            app.encoderOutFIFOBuffer = [];
+            app.speedInFIFOBuffer = [];
+            app.speedOutFIFOBuffer = [];
         end
     end
 
@@ -261,6 +277,9 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         function startup(app)
             app.statusMsgBox.Value = "Starting turbine dyno program"; pause(2);
             
+            % compute default values if needed
+            app.plotPointDensity = round(0.1*app.sampleRate);
+
             % update gui elements with default values
             app.statusMsgBox.Value = "Setting default values";  pause(2)
             app.zeroDurationInput.Value          = app.zeroMeasureTimeSec;
@@ -276,6 +295,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             legend(app.axesLiveTorques,{'Input','Output'})
             app.livePlotSpeed = plot(app.axesLiveSpeeds,nan(1,1),nan(1,2));
             legend(app.axesLiveSpeeds,{'Input','Output'})
+            app.livePlotEfficiency = plot(app.axesLiveEfficiency,nan,nan);
 
             % initialize and configure daq object and callback functions
             app.statusMsgBox.Value = "Initializing DAQ"; pause(2)
@@ -295,8 +315,10 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             torqueOutLine = addinput(dq, app.torqueOutDev, app.torqueOutCh, app.torqueOutSignal); 
             torqueOutLine.TerminalConfig = app.torqueOutChType;
             addinput(dq, app.encoderOutDev, "ai0","voltage") % dummy input to give clock to encoder channels
-            addinput(dq, app.encoderInDev, app.encoderInCh, app.encoderInSignal);
-            addinput(dq, app.encoderOutDev, app.encoderOutCh, app.encoderOutSignal);
+            encoderInLine  = addinput(dq, app.encoderInDev, app.encoderInCh, app.encoderInSignal);
+            encoderInLine.ActiveEdge = app.encoderInActiveEdge;
+            encoderOutLine = addinput(dq, app.encoderOutDev, app.encoderOutCh, app.encoderOutSignal);
+            encoderOutLine.ActiveEdge = app.encoderOutActiveEdge;
                                    
             % load calibration files
             app.statusMsgBox.Value = "Loading calibrations..."; pause(2)
@@ -332,9 +354,6 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.loadCellZero  = (app.calibLoadcell*(app.zeroData(1:6)'))'; app.loadCellZeroPrev = app.loadCellZero;
             app.torqueInZero  = app.calibTorqueIn*app.zeroData(7);         app.torqueInZeroPrev  = app.torqueInZero;
             app.torqueOutZero = app.calibTorqueOut*app.zeroData(8);        app.torqueOutZeroPrev = app.torqueOutZero;
-            
-            % add encoder signal with dummy voltage
-
 
             % start background data acquisition                 
             app.DAQ = dq;
@@ -463,6 +482,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             xlabel(app.axesLiveForces, 'time [sec]')
             ylabel(app.axesLiveForces, 'Force [N]')
             zlabel(app.axesLiveForces, 'Z')
+            app.axesLiveForces.Toolbar = [];
             app.axesLiveForces.Position = [17 529 495 402];
 
             % Create axesLiveMoments
@@ -471,6 +491,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             xlabel(app.axesLiveMoments, 'time [sec]')
             ylabel(app.axesLiveMoments, 'Moment [Nm]')
             zlabel(app.axesLiveMoments, 'Z')
+            app.axesLiveMoments.Toolbar = [];
             app.axesLiveMoments.Position = [17 102 495 402];
 
             % Create axesLiveSpeeds
@@ -479,6 +500,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             xlabel(app.axesLiveSpeeds, 'time [sec]')
             ylabel(app.axesLiveSpeeds, 'Rotation speed [rpm]')
             zlabel(app.axesLiveSpeeds, 'Z')
+            app.axesLiveSpeeds.Toolbar = [];
             app.axesLiveSpeeds.Position = [527 529 495 402];
 
             % Create axesLiveTorques
@@ -487,6 +509,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             xlabel(app.axesLiveTorques, 'time [sec]')
             ylabel(app.axesLiveTorques, 'Torque [Nm]')
             zlabel(app.axesLiveTorques, 'Z')
+            app.axesLiveTorques.Toolbar = [];
             app.axesLiveTorques.Position = [527 102 495 402];
 
             % Create axesLiveEfficiency
@@ -495,7 +518,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             xlabel(app.axesLiveEfficiency, 'time [sec]')
             ylabel(app.axesLiveEfficiency, '\eta')
             zlabel(app.axesLiveEfficiency, 'Z')
-            app.axesLiveEfficiency.Position = [1021 529 845 402];
+            app.axesLiveEfficiency.Toolbar = [];
+            app.axesLiveEfficiency.Position = [1020 529 862 402];
 
             % Create programLabel
             app.programLabel = uilabel(app.UIFigure);
@@ -522,60 +546,62 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             % Create LivedisplaySettings
             app.LivedisplaySettings = uipanel(app.UIFigure);
             app.LivedisplaySettings.Title = 'Live display settings';
+            app.LivedisplaySettings.FontWeight = 'bold';
+            app.LivedisplaySettings.FontSize = 14;
             app.LivedisplaySettings.Position = [29 6 993 93];
 
             % Create liveDisplayDensityLabel
             app.liveDisplayDensityLabel = uilabel(app.LivedisplaySettings);
             app.liveDisplayDensityLabel.HorizontalAlignment = 'right';
-            app.liveDisplayDensityLabel.Position = [8 41 40 22];
+            app.liveDisplayDensityLabel.Position = [8 39 40 22];
             app.liveDisplayDensityLabel.Text = 'density';
 
             % Create liveDisplayDensityInput
             app.liveDisplayDensityInput = uieditfield(app.LivedisplaySettings, 'numeric');
             app.liveDisplayDensityInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayDensityInputValueChanged, true);
-            app.liveDisplayDensityInput.Position = [62 38 40 28];
+            app.liveDisplayDensityInput.Position = [62 36 40 28];
 
             % Create windowsEditFieldLabel
             app.windowsEditFieldLabel = uilabel(app.LivedisplaySettings);
             app.windowsEditFieldLabel.HorizontalAlignment = 'right';
-            app.windowsEditFieldLabel.Position = [1 7 57 22];
+            app.windowsEditFieldLabel.Position = [1 5 57 22];
             app.windowsEditFieldLabel.Text = 'window [s]';
 
             % Create liveDisplayTimeWindowInput
             app.liveDisplayTimeWindowInput = uieditfield(app.LivedisplaySettings, 'numeric');
             app.liveDisplayTimeWindowInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayTimeWindowInputValueChanged, true);
-            app.liveDisplayTimeWindowInput.Position = [62 4 40 28];
+            app.liveDisplayTimeWindowInput.Position = [62 2 40 28];
 
             % Create zeroButton
             app.zeroButton = uibutton(app.LivedisplaySettings, 'push');
             app.zeroButton.ButtonPushedFcn = createCallbackFcn(app, @zeroButtonPushed, true);
             app.zeroButton.BackgroundColor = [0.2863 0.8588 0.251];
-            app.zeroButton.Position = [145 4 51 28];
+            app.zeroButton.Position = [145 2 51 28];
             app.zeroButton.Text = 'Zero';
 
             % Create unzeroButton
             app.unzeroButton = uibutton(app.LivedisplaySettings, 'push');
             app.unzeroButton.ButtonPushedFcn = createCallbackFcn(app, @unzeroButtonPushed, true);
             app.unzeroButton.BackgroundColor = [0.9294 0.6941 0.1255];
-            app.unzeroButton.Position = [258 4 57 28];
+            app.unzeroButton.Position = [258 2 57 28];
             app.unzeroButton.Text = 'Unzero';
 
             % Create zerodurationsEditFieldLabel
             app.zerodurationsEditFieldLabel = uilabel(app.LivedisplaySettings);
             app.zerodurationsEditFieldLabel.HorizontalAlignment = 'right';
-            app.zerodurationsEditFieldLabel.Position = [145 41 91 22];
+            app.zerodurationsEditFieldLabel.Position = [145 39 91 22];
             app.zerodurationsEditFieldLabel.Text = 'zero duration [s]';
 
             % Create zeroDurationInput
             app.zeroDurationInput = uieditfield(app.LivedisplaySettings, 'numeric');
             app.zeroDurationInput.ValueChangedFcn = createCallbackFcn(app, @zeroDurationInputValueChanged, true);
-            app.zeroDurationInput.Position = [265 38 50 28];
+            app.zeroDurationInput.Position = [265 36 50 28];
 
             % Create rezeroButton
             app.rezeroButton = uibutton(app.LivedisplaySettings, 'push');
             app.rezeroButton.ButtonPushedFcn = createCallbackFcn(app, @rezeroButtonPushed, true);
             app.rezeroButton.BackgroundColor = [0.8667 0.3294 0];
-            app.rezeroButton.Position = [201 4 52 28];
+            app.rezeroButton.Position = [201 2 52 28];
             app.rezeroButton.Text = 'Rezero';
 
             % Create resetButton
@@ -585,7 +611,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.resetButton.FontSize = 18;
             app.resetButton.FontWeight = 'bold';
             app.resetButton.FontColor = [1 1 1];
-            app.resetButton.Position = [850 6 129 57];
+            app.resetButton.Position = [850 4 129 57];
             app.resetButton.Text = 'RESET';
 
             % Create clearButton
@@ -595,7 +621,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.clearButton.FontSize = 18;
             app.clearButton.FontWeight = 'bold';
             app.clearButton.FontColor = [1 1 1];
-            app.clearButton.Position = [715 6 129 57];
+            app.clearButton.Position = [715 4 129 57];
             app.clearButton.Text = 'CLEAR';
 
             % Show the figure after all components are created
