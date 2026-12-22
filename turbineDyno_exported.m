@@ -8,62 +8,79 @@ classdef turbineDyno_exported < matlab.apps.AppBase
 
     % Properties that correspond to app components
     properties (Access = public)
-        UIFigure                     matlab.ui.Figure
-        LivedisplaySettings          matlab.ui.container.Panel
-        clearButton                  matlab.ui.control.Button
-        resetButton                  matlab.ui.control.Button
-        rezeroButton                 matlab.ui.control.Button
-        zeroDurationInput            matlab.ui.control.NumericEditField
-        zerodurationsEditFieldLabel  matlab.ui.control.Label
-        unzeroButton                 matlab.ui.control.Button
-        zeroButton                   matlab.ui.control.Button
-        liveDisplayTimeWindowInput   matlab.ui.control.NumericEditField
-        windowsEditFieldLabel        matlab.ui.control.Label
-        liveDisplayDensityInput      matlab.ui.control.NumericEditField
-        liveDisplayDensityLabel      matlab.ui.control.Label
-        ProgramstatusLabel           matlab.ui.control.Label
-        statusMsgBox                 matlab.ui.control.TextArea
-        programLabel                 matlab.ui.control.Label
-        axesLiveEfficiency           matlab.ui.control.UIAxes
-        axesLiveTorques              matlab.ui.control.UIAxes
-        axesLiveSpeeds               matlab.ui.control.UIAxes
-        axesLiveMoments              matlab.ui.control.UIAxes
-        axesLiveForces               matlab.ui.control.UIAxes
+        UIFigure                      matlab.ui.Figure
+        brakeControlPanel             matlab.ui.container.Panel
+        brakeVoltageCurrentDisplay    matlab.ui.control.NumericEditField
+        PresentvalueVEditFieldLabel   matlab.ui.control.Label
+        brakeVoltageResetButton       matlab.ui.control.Button
+        brakeVoltageSetCurrentButton  matlab.ui.control.Button
+        brakeVoltageRequestInput      matlab.ui.control.Spinner
+        RequestedvoltageVLabel        matlab.ui.control.Label
+        LivedisplayPanel              matlab.ui.container.Panel
+        clearButton                   matlab.ui.control.Button
+        resetButton                   matlab.ui.control.Button
+        rezeroButton                  matlab.ui.control.Button
+        zeroDurationInput             matlab.ui.control.NumericEditField
+        zerodurationsEditFieldLabel   matlab.ui.control.Label
+        unzeroButton                  matlab.ui.control.Button
+        zeroButton                    matlab.ui.control.Button
+        liveDisplayTimeWindowInput    matlab.ui.control.NumericEditField
+        windowsEditFieldLabel         matlab.ui.control.Label
+        liveDisplayDensityInput       matlab.ui.control.NumericEditField
+        liveDisplayDensityLabel       matlab.ui.control.Label
+        ProgramstatusLabel            matlab.ui.control.Label
+        statusMsgBox                  matlab.ui.control.TextArea
+        programLabel                  matlab.ui.control.Label
+        axesLiveEfficiency            matlab.ui.control.UIAxes
+        axesLiveTorques               matlab.ui.control.UIAxes
+        axesLiveSpeeds                matlab.ui.control.UIAxes
+        axesLiveMoments               matlab.ui.control.UIAxes
+        axesLiveForces                matlab.ui.control.UIAxes
     end
 
     % User properties
     properties (Access = private)
 
-        % data acquisition properties
-        DAQ
-        sampleRate = 1000             % [Hz]
-        scansAvaiableCallbackRate = 5 % [Hz]
-
+        % daq properties
+        sensorDAQ
+        sampleRate = 1000;              % [Hz]
+        scansAvaiableCallbackRate = 10; % [Hz]        
+        controlDAQ
+        outputRate = 100;
+        
         % load cell 
-        loadCellDev = "Dev1"
-        loadCellCh  = 0:5
-        loadCellSig = "voltage"
+        loadCellDev    = "Dev1"
+        loadCellCh     = 0:5
+        loadCellSig    = "voltage"
         loadCellChType = "SingleEnded";
 
         % torque sensors
-        torqueInDev     = "Dev2"
-        torqueInCh      = "ai0"
-        torqueInSignal  = "voltage"
-        torqueInChType  = "SingleEnded";
+        torqueInDev    = "Dev2"
+        torqueInCh     = "ai0"
+        torqueInSignal = "voltage"
+        torqueInChType = "SingleEnded";
         torqueOutDev    = "Dev2"
-        torqueOutCh     = "ai2"
+        torqueOutCh     = "ai1"
         torqueOutSignal = "voltage"
         torqueOutChType = "SingleEnded";
         
         % encoders
-        encoderInDev    = "Dev3";
-        encoderInCh     = "ctr0"; % connect A or B to PFI8
-        encoderInSignal = "EdgeCount";
+        encoderInDev        = "Dev3";
+        encoderInCh         = "ctr0"; % connect A or B to PFI8
+        encoderInSignal     = "EdgeCount";
         encoderInActiveEdge = "Rising";
-        encoderOutDev    = "Dev3";
-        encoderOutCh     = "ctr1"; % connect A or B to PFI3
-        encoderOutSignal = "EdgeCount";
+        encoderOutDev        = "Dev3";
+        encoderOutCh         = "ctr1"; % connect A or B to PFI3
+        encoderOutSignal     = "EdgeCount";
         encoderOutActiveEdge = "Rising";
+        
+        % brake control
+        brakeDev       = "Dev2";
+        brakeControlCh = "ao0";
+        brakeSignal    = "voltage";
+        brakeVoltageStartValue = 0;
+        brakeVoltageRequestedValue = 0;
+        brakeVoltageCurrentValue = 0;
 
         % calibrations and sensor properties
         calibLoadcell  = ones(6,6)
@@ -131,7 +148,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             speedOutData = countConvertMatrix*dCountsOut/(app.encoderOutPPR*dtime);      
             
             % update buffer size and store data in buffers
-            buffersize = round(app.DAQ.Rate * app.liveDisplayTimeWindowInput.Value) + 1;
+            buffersize = round(app.sensorDAQ.Rate * app.liveDisplayTimeWindowInput.Value) + 1;
             [app.timestampsFIFOBuffer,~] = storeFIFO(app, app.timestampsFIFOBuffer, buffersize, timestamps);
             [app.forcesFIFOBuffer,~]     = storeFIFO(app, app.forcesFIFOBuffer,     buffersize, loadcellData(:,1:3)) ;
             [app.momentsFIFOBuffer,~]    = storeFIFO(app, app.momentsFIFOBuffer,    buffersize, loadcellData(:,4:6)) ;
@@ -142,7 +159,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             % if a new zero is requested, create, fill, and process zero data buffer
             if app.isReqestedNewZero 
-                zeroDataBufferSize = round(app.DAQ.Rate * app.zeroDurationInput.Value) + 1;
+                zeroDataBufferSize = round(app.sensorDAQ.Rate * app.zeroDurationInput.Value) + 1;
                 [app.zeroDataFIFOBuffer,isZeroBufferFull] = storeFIFO(app, app.zeroDataFIFOBuffer,  zeroDataBufferSize, rawData); 
                 if isZeroBufferFull
                     % voltage zeros                    
@@ -285,7 +302,9 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.zeroDurationInput.Value          = app.zeroMeasureTimeSec;
             app.liveDisplayDensityInput.Value    = app.plotPointDensity;
             app.liveDisplayTimeWindowInput.Value = app.liveViewTimeWindow;
-            
+            app.brakeVoltageRequestInput.Value   = app.brakeVoltageStartValue;
+            app.brakeVoltageCurrentDisplay.Value = app.brakeVoltageStartValue;
+
             % initialize graphical objects
             app.livePlotForce  = plot(app.axesLiveForces,nan(1,1),nan(1,3));
             legend(app.axesLiveForces,{'Fx','Fy','Fz'})
@@ -297,29 +316,36 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             legend(app.axesLiveSpeeds,{'Input','Output'})
             app.livePlotEfficiency = plot(app.axesLiveEfficiency,nan,nan);
 
-            % initialize and configure daq object and callback functions
-            app.statusMsgBox.Value = "Initializing DAQ"; pause(2)
+            % initialize and configure daq objects and callback functions
+            app.statusMsgBox.Value = "Initializing DAQs"; pause(2)
             daqreset;
-            dq = daq("ni");
-            dq.Rate = app.sampleRate;
-            dq.ScansAvailableFcnCount = round(app.sampleRate./app.scansAvaiableCallbackRate);
-            dq.ScansAvailableFcn = @(src,event) scansAvailableCallback(app, src, event);
+
+            dqIn = daq("ni");
+            dqIn.Rate = app.sampleRate;
+            dqIn.ScansAvailableFcnCount = round(app.sampleRate./app.scansAvaiableCallbackRate);
+            dqIn.ScansAvailableFcn = @(src,event) scansAvailableCallback(app, src, event);
+
+            dqOut = daq("ni");
+            dqOut.Rate = app.outputRate;
 
             % input line definitions
-            loadCellLine  = addinput(dq, app.loadCellDev,  app.loadCellCh,  app.loadCellSig);
+            loadCellLine  = addinput(dqIn, app.loadCellDev,  app.loadCellCh,  app.loadCellSig);
             for i = 1:numel(loadCellLine)
                 loadCellLine(i).TerminalConfig  = app.loadCellChType;
             end            
-            torqueInLine  = addinput(dq, app.torqueInDev,  app.torqueInCh,  app.torqueInSignal);  
+            torqueInLine  = addinput(dqIn, app.torqueInDev,  app.torqueInCh,  app.torqueInSignal);  
             torqueInLine.TerminalConfig  = app.torqueInChType;
-            torqueOutLine = addinput(dq, app.torqueOutDev, app.torqueOutCh, app.torqueOutSignal); 
+            torqueOutLine = addinput(dqIn, app.torqueOutDev, app.torqueOutCh, app.torqueOutSignal); 
             torqueOutLine.TerminalConfig = app.torqueOutChType;
-            addinput(dq, app.encoderOutDev, "ai0","voltage") % dummy input to give clock to encoder channels
-            encoderInLine  = addinput(dq, app.encoderInDev, app.encoderInCh, app.encoderInSignal);
+            addinput(dqIn, app.encoderOutDev, "ai0","voltage") % dummy input to give clock to encoder channels
+            encoderInLine  = addinput(dqIn, app.encoderInDev, app.encoderInCh, app.encoderInSignal);
             encoderInLine.ActiveEdge = app.encoderInActiveEdge;
-            encoderOutLine = addinput(dq, app.encoderOutDev, app.encoderOutCh, app.encoderOutSignal);
+            encoderOutLine = addinput(dqIn, app.encoderOutDev, app.encoderOutCh, app.encoderOutSignal);
             encoderOutLine.ActiveEdge = app.encoderOutActiveEdge;
-                                   
+            
+            % output line definitions
+            addoutput(dqOut,app.brakeDev,app.brakeControlCh,app.brakeSignal)
+
             % load calibration files
             app.statusMsgBox.Value = "Loading calibrations..."; pause(2)
             try
@@ -339,12 +365,12 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             startupZeroResponse = uiconfirm(app.UIFigure,"Do you want to take a zero measurement? (" + num2str(app.zeroMeasureTimeSec) + " sec)","Startup zero");
             if strcmp(startupZeroResponse,"OK")         
                 app.statusMsgBox.Value = "Zero measurements STARTED (" + num2str(app.zeroMeasureTimeSec) + " sec)";
-                [zeroDataStart,~,~] = read(dq,seconds(app.zeroMeasureTimeSec),"OutputFormat","Matrix");
+                [zeroDataStart,~,~] = read(dqIn,seconds(app.zeroMeasureTimeSec),"OutputFormat","Matrix");
                 app.zeroData = mean(zeroDataStart,1);                
                 app.statusMsgBox.Value = "Zero measurements DONE"; 
                 app.isZeroTaken = true;
             else                
-                app.zeroData = zeros(1,numel(dq.Channels));        
+                app.zeroData = zeros(1,numel(dqIn.Channels));        
                 app.statusMsgBox.Value = "Zero measurements SKIPPED"; 
                 app.isZeroTaken = false;
             end
@@ -356,14 +382,18 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.torqueOutZero = app.calibTorqueOut*app.zeroData(8);        app.torqueOutZeroPrev = app.torqueOutZero;
 
             % start background data acquisition                 
-            app.DAQ = dq;
             try
-                start(dq,'continuous');
+                start(dqIn,'continuous');
+                write(dqOut,app.brakeVoltageStartValue);
                 app.statusMsgBox.Value = "Live data acquisition started"; 
             catch exception                    
                 uialert(app.UIFigure, exception.message, 'Live data start error');     
                 app.statusMsgBox.Value = "Live data acquisition start error";
             end
+            
+            % send daq objects to app variables access
+            app.sensorDAQ  = dqIn;
+            app.controlDAQ = dqOut;
         end
 
         % Close request function: UIFigure
@@ -373,9 +403,11 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             if strcmp(closeResponse,"OK")
                 app.statusMsgBox.Value = "Quitting program";
-                stop(app.DAQ)
-                delete(app.DAQ)
-                delete(app)
+                stop(app.sensorDAQ);
+                write(app.controlDAQ,0);
+                stop(app.controlDAQ);
+                daqreset;
+                delete(app);
             else
                 return
             end
@@ -441,7 +473,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.isZeroTaken = false;
 
             % reset zeros
-            app.zeroData      = zeros(1,numel(app.DAQ.Channels));          app.zeroDataPrev      = app.zeroData;
+            app.zeroData      = zeros(1,numel(app.sensorDAQ.Channels));          app.zeroDataPrev      = app.zeroData;
             app.loadCellZero  = (app.calibLoadcell*(app.zeroData(1:6)'))'; app.loadCellZeroPrev  = app.loadCellZero;
             app.torqueInZero  = app.calibTorqueIn*app.zeroData(7);         app.torqueInZeroPrev  = app.torqueInZero;
             app.torqueOutZero = app.calibTorqueOut*app.zeroData(8);        app.torqueOutZeroPrev = app.torqueOutZero;
@@ -460,6 +492,36 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         function clearButtonPushed(app, event)
             flushAllBuffers(app)
             app.statusMsgBox.Value = "Cleared plots";
+        end
+
+        % Button pushed function: brakeVoltageSetCurrentButton
+        function brakeVoltageSetCurrentButtonPushed(app, event)
+            write(app.controlDAQ,app.brakeVoltageRequestedValue);
+            app.brakeVoltageCurrentValue = app.brakeVoltageRequestedValue;
+            app.brakeVoltageCurrentDisplay.Value = app.brakeVoltageCurrentValue;
+            app.statusMsgBox.Value = "Brake voltage output changed";
+        end
+
+        % Button pushed function: brakeVoltageResetButton
+        function brakeVoltageResetButtonPushed(app, event)
+            write(app.controlDAQ,app.brakeVoltageStartValue);
+            app.brakeVoltageRequestedValue       = app.brakeVoltageStartValue;
+            app.brakeVoltageRequestInput.Value   = app.brakeVoltageStartValue;
+            app.brakeVoltageCurrentValue         = app.brakeVoltageStartValue;
+            app.brakeVoltageCurrentDisplay.Value = app.brakeVoltageStartValue;
+            app.statusMsgBox.Value = "Brake reset complete";
+        end
+
+        % Value changing function: brakeVoltageRequestInput
+        function brakeVoltageRequestInputValueChanging(app, event)
+            changingValue = event.Value;
+            app.brakeVoltageRequestedValue = changingValue;
+        end
+
+        % Value changed function: brakeVoltageRequestInput
+        function brakeVoltageRequestInputValueChanged(app, event)
+            value = app.brakeVoltageRequestInput.Value;
+            app.brakeVoltageRequestedValue = value;
         end
     end
 
@@ -483,7 +545,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             ylabel(app.axesLiveForces, 'Force [N]')
             zlabel(app.axesLiveForces, 'Z')
             app.axesLiveForces.Toolbar = [];
-            app.axesLiveForces.Position = [17 529 495 402];
+            app.axesLiveForces.Position = [18 529 495 402];
 
             % Create axesLiveMoments
             app.axesLiveMoments = uiaxes(app.UIFigure);
@@ -492,7 +554,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             ylabel(app.axesLiveMoments, 'Moment [Nm]')
             zlabel(app.axesLiveMoments, 'Z')
             app.axesLiveMoments.Toolbar = [];
-            app.axesLiveMoments.Position = [17 102 495 402];
+            app.axesLiveMoments.Position = [18 118 495 402];
 
             % Create axesLiveSpeeds
             app.axesLiveSpeeds = uiaxes(app.UIFigure);
@@ -510,7 +572,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             ylabel(app.axesLiveTorques, 'Torque [Nm]')
             zlabel(app.axesLiveTorques, 'Z')
             app.axesLiveTorques.Toolbar = [];
-            app.axesLiveTorques.Position = [527 102 495 402];
+            app.axesLiveTorques.Position = [527 118 495 402];
 
             % Create axesLiveEfficiency
             app.axesLiveEfficiency = uiaxes(app.UIFigure);
@@ -543,86 +605,139 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.ProgramstatusLabel.Position = [1082 964 127 23];
             app.ProgramstatusLabel.Text = 'Program status';
 
-            % Create LivedisplaySettings
-            app.LivedisplaySettings = uipanel(app.UIFigure);
-            app.LivedisplaySettings.Title = 'Live display settings';
-            app.LivedisplaySettings.FontWeight = 'bold';
-            app.LivedisplaySettings.FontSize = 14;
-            app.LivedisplaySettings.Position = [29 6 993 93];
+            % Create LivedisplayPanel
+            app.LivedisplayPanel = uipanel(app.UIFigure);
+            app.LivedisplayPanel.Title = 'Live display settings';
+            app.LivedisplayPanel.FontWeight = 'bold';
+            app.LivedisplayPanel.FontSize = 14;
+            app.LivedisplayPanel.Position = [18 12 627 93];
 
             % Create liveDisplayDensityLabel
-            app.liveDisplayDensityLabel = uilabel(app.LivedisplaySettings);
+            app.liveDisplayDensityLabel = uilabel(app.LivedisplayPanel);
             app.liveDisplayDensityLabel.HorizontalAlignment = 'right';
             app.liveDisplayDensityLabel.Position = [8 39 40 22];
             app.liveDisplayDensityLabel.Text = 'density';
 
             % Create liveDisplayDensityInput
-            app.liveDisplayDensityInput = uieditfield(app.LivedisplaySettings, 'numeric');
+            app.liveDisplayDensityInput = uieditfield(app.LivedisplayPanel, 'numeric');
             app.liveDisplayDensityInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayDensityInputValueChanged, true);
             app.liveDisplayDensityInput.Position = [62 36 40 28];
 
             % Create windowsEditFieldLabel
-            app.windowsEditFieldLabel = uilabel(app.LivedisplaySettings);
+            app.windowsEditFieldLabel = uilabel(app.LivedisplayPanel);
             app.windowsEditFieldLabel.HorizontalAlignment = 'right';
-            app.windowsEditFieldLabel.Position = [1 5 57 22];
+            app.windowsEditFieldLabel.Position = [1 9 57 22];
             app.windowsEditFieldLabel.Text = 'window [s]';
 
             % Create liveDisplayTimeWindowInput
-            app.liveDisplayTimeWindowInput = uieditfield(app.LivedisplaySettings, 'numeric');
+            app.liveDisplayTimeWindowInput = uieditfield(app.LivedisplayPanel, 'numeric');
             app.liveDisplayTimeWindowInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayTimeWindowInputValueChanged, true);
-            app.liveDisplayTimeWindowInput.Position = [62 2 40 28];
+            app.liveDisplayTimeWindowInput.Position = [62 6 40 28];
 
             % Create zeroButton
-            app.zeroButton = uibutton(app.LivedisplaySettings, 'push');
+            app.zeroButton = uibutton(app.LivedisplayPanel, 'push');
             app.zeroButton.ButtonPushedFcn = createCallbackFcn(app, @zeroButtonPushed, true);
             app.zeroButton.BackgroundColor = [0.2863 0.8588 0.251];
-            app.zeroButton.Position = [145 2 51 28];
+            app.zeroButton.Position = [145 6 51 28];
             app.zeroButton.Text = 'Zero';
 
             % Create unzeroButton
-            app.unzeroButton = uibutton(app.LivedisplaySettings, 'push');
+            app.unzeroButton = uibutton(app.LivedisplayPanel, 'push');
             app.unzeroButton.ButtonPushedFcn = createCallbackFcn(app, @unzeroButtonPushed, true);
             app.unzeroButton.BackgroundColor = [0.9294 0.6941 0.1255];
-            app.unzeroButton.Position = [258 2 57 28];
+            app.unzeroButton.Position = [258 6 57 28];
             app.unzeroButton.Text = 'Unzero';
 
             % Create zerodurationsEditFieldLabel
-            app.zerodurationsEditFieldLabel = uilabel(app.LivedisplaySettings);
+            app.zerodurationsEditFieldLabel = uilabel(app.LivedisplayPanel);
             app.zerodurationsEditFieldLabel.HorizontalAlignment = 'right';
-            app.zerodurationsEditFieldLabel.Position = [145 39 91 22];
+            app.zerodurationsEditFieldLabel.Position = [145 40 91 22];
             app.zerodurationsEditFieldLabel.Text = 'zero duration [s]';
 
             % Create zeroDurationInput
-            app.zeroDurationInput = uieditfield(app.LivedisplaySettings, 'numeric');
+            app.zeroDurationInput = uieditfield(app.LivedisplayPanel, 'numeric');
             app.zeroDurationInput.ValueChangedFcn = createCallbackFcn(app, @zeroDurationInputValueChanged, true);
-            app.zeroDurationInput.Position = [265 36 50 28];
+            app.zeroDurationInput.Position = [252 38 63 27];
 
             % Create rezeroButton
-            app.rezeroButton = uibutton(app.LivedisplaySettings, 'push');
+            app.rezeroButton = uibutton(app.LivedisplayPanel, 'push');
             app.rezeroButton.ButtonPushedFcn = createCallbackFcn(app, @rezeroButtonPushed, true);
             app.rezeroButton.BackgroundColor = [0.8667 0.3294 0];
-            app.rezeroButton.Position = [201 2 52 28];
+            app.rezeroButton.Position = [201 6 52 28];
             app.rezeroButton.Text = 'Rezero';
 
             % Create resetButton
-            app.resetButton = uibutton(app.LivedisplaySettings, 'push');
+            app.resetButton = uibutton(app.LivedisplayPanel, 'push');
             app.resetButton.ButtonPushedFcn = createCallbackFcn(app, @resetButtonPushed, true);
             app.resetButton.BackgroundColor = [1 0 0];
             app.resetButton.FontSize = 18;
             app.resetButton.FontWeight = 'bold';
             app.resetButton.FontColor = [1 1 1];
-            app.resetButton.Position = [850 4 129 57];
+            app.resetButton.Position = [489 4 129 57];
             app.resetButton.Text = 'RESET';
 
             % Create clearButton
-            app.clearButton = uibutton(app.LivedisplaySettings, 'push');
+            app.clearButton = uibutton(app.LivedisplayPanel, 'push');
             app.clearButton.ButtonPushedFcn = createCallbackFcn(app, @clearButtonPushed, true);
             app.clearButton.BackgroundColor = [0.4784 0.1686 0.1686];
             app.clearButton.FontSize = 18;
             app.clearButton.FontWeight = 'bold';
             app.clearButton.FontColor = [1 1 1];
-            app.clearButton.Position = [715 4 129 57];
+            app.clearButton.Position = [354 4 129 57];
             app.clearButton.Text = 'CLEAR';
+
+            % Create brakeControlPanel
+            app.brakeControlPanel = uipanel(app.UIFigure);
+            app.brakeControlPanel.Title = 'Brake control ';
+            app.brakeControlPanel.FontWeight = 'bold';
+            app.brakeControlPanel.FontSize = 14;
+            app.brakeControlPanel.Position = [657 12 537 93];
+
+            % Create RequestedvoltageVLabel
+            app.RequestedvoltageVLabel = uilabel(app.brakeControlPanel);
+            app.RequestedvoltageVLabel.HorizontalAlignment = 'right';
+            app.RequestedvoltageVLabel.Position = [12 39 123 22];
+            app.RequestedvoltageVLabel.Text = 'Requested voltage [V]';
+
+            % Create brakeVoltageRequestInput
+            app.brakeVoltageRequestInput = uispinner(app.brakeControlPanel);
+            app.brakeVoltageRequestInput.Step = 0.1;
+            app.brakeVoltageRequestInput.ValueChangingFcn = createCallbackFcn(app, @brakeVoltageRequestInputValueChanging, true);
+            app.brakeVoltageRequestInput.Limits = [0 7];
+            app.brakeVoltageRequestInput.ValueChangedFcn = createCallbackFcn(app, @brakeVoltageRequestInputValueChanged, true);
+            app.brakeVoltageRequestInput.Position = [150 39 100 22];
+
+            % Create brakeVoltageSetCurrentButton
+            app.brakeVoltageSetCurrentButton = uibutton(app.brakeControlPanel, 'push');
+            app.brakeVoltageSetCurrentButton.ButtonPushedFcn = createCallbackFcn(app, @brakeVoltageSetCurrentButtonPushed, true);
+            app.brakeVoltageSetCurrentButton.BackgroundColor = [1 0 0];
+            app.brakeVoltageSetCurrentButton.FontSize = 18;
+            app.brakeVoltageSetCurrentButton.FontWeight = 'bold';
+            app.brakeVoltageSetCurrentButton.FontColor = [1 1 1];
+            app.brakeVoltageSetCurrentButton.Position = [291 7 114 54];
+            app.brakeVoltageSetCurrentButton.Text = {'APPLY'; 'BRAKE'};
+
+            % Create brakeVoltageResetButton
+            app.brakeVoltageResetButton = uibutton(app.brakeControlPanel, 'push');
+            app.brakeVoltageResetButton.ButtonPushedFcn = createCallbackFcn(app, @brakeVoltageResetButtonPushed, true);
+            app.brakeVoltageResetButton.BackgroundColor = [0.2314 0.6667 0.1961];
+            app.brakeVoltageResetButton.FontSize = 18;
+            app.brakeVoltageResetButton.FontWeight = 'bold';
+            app.brakeVoltageResetButton.FontColor = [1 1 1];
+            app.brakeVoltageResetButton.Position = [412 7 114 54];
+            app.brakeVoltageResetButton.Text = {'RESET'; 'BRAKE'};
+
+            % Create PresentvalueVEditFieldLabel
+            app.PresentvalueVEditFieldLabel = uilabel(app.brakeControlPanel);
+            app.PresentvalueVEditFieldLabel.HorizontalAlignment = 'right';
+            app.PresentvalueVEditFieldLabel.Position = [12 18 123 16];
+            app.PresentvalueVEditFieldLabel.Text = 'Present value [V]';
+
+            % Create brakeVoltageCurrentDisplay
+            app.brakeVoltageCurrentDisplay = uieditfield(app.brakeControlPanel, 'numeric');
+            app.brakeVoltageCurrentDisplay.Editable = 'off';
+            app.brakeVoltageCurrentDisplay.FontColor = [0.4902 0.4902 0.4902];
+            app.brakeVoltageCurrentDisplay.Position = [150 17 100 19];
 
             % Show the figure after all components are created
             app.UIFigure.Visible = 'on';
