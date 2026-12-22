@@ -9,6 +9,9 @@ classdef turbineDyno_exported < matlab.apps.AppBase
     % Properties that correspond to app components
     properties (Access = public)
         UIFigure                      matlab.ui.Figure
+        dataSavingPanel               matlab.ui.container.Panel
+        logDataCancelButton           matlab.ui.control.Button
+        logDataRequestButton          matlab.ui.control.Button
         brakeControlPanel             matlab.ui.container.Panel
         brakeVoltageCurrentDisplay    matlab.ui.control.NumericEditField
         PresentvalueVEditFieldLabel   matlab.ui.control.Label
@@ -108,7 +111,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         torqueOutFIFOBuffer  = []
         speedInFIFOBuffer    = [];
         speedOutFIFOBuffer   = [];
-
+        
         % zero data
         zeroData
         zeroDataPrev
@@ -118,10 +121,18 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         torqueInZeroPrev
         torqueOutZero
         torqueOutZeroPrev
+
+        % save data
+        tempBinFilepath
+        tempBinFileHandle
         
         % flags
-        isReqestedNewZero = false;
-        isZeroTaken       = false;
+        isReqestedNewZero   = false;
+        isDoneZeroTaken     = false;
+        isRequestedDataLog  = false;
+        isDoneDataLog       = false;
+        isDoneDataSave      = false;
+
     end
     
     % User functions + callbacks
@@ -136,6 +147,13 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             % read in data
             [rawData,timestamps,~] = read(src, src.ScansAvailableFcnCount, 'OutputFormat','Matrix');
             
+            % if a data save is requested, stream raw data binary file for later processing
+            if app.isRequestedDataLog
+                % TODO: write to open binary file until enough data has been
+                % collected then process data file outside the callback
+                % function
+            end
+
             % apply calibrations/process
             loadcellData = (app.calibLoadcell*rawData(:,1:6)')'; 
             torqueInData = app.calibTorqueIn*rawData(:,7);
@@ -174,7 +192,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                     % update status and reset flags
                     app.statusMsgBox.Value = "Updating zero offsets DONE";
                     app.isReqestedNewZero  = false;
-                    app.isZeroTaken        = true;
+                    app.isDoneZeroTaken        = true;
                     
                     % flush buffer
                     app.zeroDataFIFOBuffer = [];
@@ -296,7 +314,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             % compute default values if needed
             app.plotPointDensity = round(0.1*app.sampleRate);
-
+            
             % update gui elements with default values
             app.statusMsgBox.Value = "Setting default values";  pause(2)
             app.zeroDurationInput.Value          = app.zeroMeasureTimeSec;
@@ -368,11 +386,11 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                 [zeroDataStart,~,~] = read(dqIn,seconds(app.zeroMeasureTimeSec),"OutputFormat","Matrix");
                 app.zeroData = mean(zeroDataStart,1);                
                 app.statusMsgBox.Value = "Zero measurements DONE"; 
-                app.isZeroTaken = true;
+                app.isDoneZeroTaken = true;
             else                
                 app.zeroData = zeros(1,numel(dqIn.Channels));        
                 app.statusMsgBox.Value = "Zero measurements SKIPPED"; 
-                app.isZeroTaken = false;
+                app.isDoneZeroTaken = false;
             end
             app.zeroDataPrev = app.zeroData;
                                    
@@ -451,7 +469,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
 
         % Button pushed function: rezeroButton
         function rezeroButtonPushed(app, event)
-            if app.isZeroTaken
+            if app.isDoneZeroTaken
                 % voltage zeros 
                 app.zeroData = app.zeroDataPrev;
     
@@ -470,7 +488,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         function resetButtonPushed(app, event)
             % flush buffers
             flushAllBuffers(app)
-            app.isZeroTaken = false;
+            app.isDoneZeroTaken = false;
 
             % reset zeros
             app.zeroData      = zeros(1,numel(app.sensorDAQ.Channels));          app.zeroDataPrev      = app.zeroData;
@@ -522,6 +540,16 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         function brakeVoltageRequestInputValueChanged(app, event)
             value = app.brakeVoltageRequestInput.Value;
             app.brakeVoltageRequestedValue = value;
+        end
+
+        % Button pushed function: logDataRequestButton
+        function logDataRequestButtonPushed(app, event)
+            app.isRequestedDataLog = true;
+        end
+
+        % Button pushed function: logDataCancelButton
+        function logDataCancelButtonPushed(app, event)
+            app.isRequestedDataLog = false;
         end
     end
 
@@ -679,10 +707,10 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             % Create clearButton
             app.clearButton = uibutton(app.LivedisplayPanel, 'push');
             app.clearButton.ButtonPushedFcn = createCallbackFcn(app, @clearButtonPushed, true);
-            app.clearButton.BackgroundColor = [0.4784 0.1686 0.1686];
+            app.clearButton.BackgroundColor = [0.9294 0.6941 0.1255];
             app.clearButton.FontSize = 18;
             app.clearButton.FontWeight = 'bold';
-            app.clearButton.FontColor = [1 1 1];
+            app.clearButton.FontColor = [0 0 0];
             app.clearButton.Position = [354 4 129 57];
             app.clearButton.Text = 'CLEAR';
 
@@ -691,7 +719,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.brakeControlPanel.Title = 'Brake control ';
             app.brakeControlPanel.FontWeight = 'bold';
             app.brakeControlPanel.FontSize = 14;
-            app.brakeControlPanel.Position = [657 12 537 93];
+            app.brakeControlPanel.Position = [658 12 537 93];
 
             % Create RequestedvoltageVLabel
             app.RequestedvoltageVLabel = uilabel(app.brakeControlPanel);
@@ -738,6 +766,33 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.brakeVoltageCurrentDisplay.Editable = 'off';
             app.brakeVoltageCurrentDisplay.FontColor = [0.4902 0.4902 0.4902];
             app.brakeVoltageCurrentDisplay.Position = [150 17 100 19];
+
+            % Create dataSavingPanel
+            app.dataSavingPanel = uipanel(app.UIFigure);
+            app.dataSavingPanel.Title = 'Data saving';
+            app.dataSavingPanel.FontWeight = 'bold';
+            app.dataSavingPanel.FontSize = 14;
+            app.dataSavingPanel.Position = [1208 12 657 93];
+
+            % Create logDataRequestButton
+            app.logDataRequestButton = uibutton(app.dataSavingPanel, 'push');
+            app.logDataRequestButton.ButtonPushedFcn = createCallbackFcn(app, @logDataRequestButtonPushed, true);
+            app.logDataRequestButton.BackgroundColor = [0.2314 0.6667 0.1961];
+            app.logDataRequestButton.FontSize = 18;
+            app.logDataRequestButton.FontWeight = 'bold';
+            app.logDataRequestButton.FontColor = [1 1 1];
+            app.logDataRequestButton.Position = [410 7 111 53];
+            app.logDataRequestButton.Text = {'SAVE'; 'FILE'};
+
+            % Create logDataCancelButton
+            app.logDataCancelButton = uibutton(app.dataSavingPanel, 'push');
+            app.logDataCancelButton.ButtonPushedFcn = createCallbackFcn(app, @logDataCancelButtonPushed, true);
+            app.logDataCancelButton.BackgroundColor = [1 0 0];
+            app.logDataCancelButton.FontSize = 18;
+            app.logDataCancelButton.FontWeight = 'bold';
+            app.logDataCancelButton.FontColor = [1 1 1];
+            app.logDataCancelButton.Position = [528 6 114 54];
+            app.logDataCancelButton.Text = {'CANCEL'; 'SAVE'};
 
             % Show the figure after all components are created
             app.UIFigure.Visible = 'on';
