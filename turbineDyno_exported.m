@@ -21,7 +21,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         brakeVoltageSetCurrentButton  matlab.ui.control.Button
         brakeVoltageRequestInput      matlab.ui.control.Spinner
         RequestedvoltageVLabel        matlab.ui.control.Label
-        LivedisplayPanel              matlab.ui.container.Panel
+        liveDisplayPanel              matlab.ui.container.Panel
         zeroStatusLight               matlab.ui.control.Lamp
         clearButton                   matlab.ui.control.Button
         resetButton                   matlab.ui.control.Button
@@ -129,7 +129,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         tempBinFilepath
         tempBinFileHandle
         logDataMeasureTime = 10 % [sec]
-        logDataRequestedSamples
+        logDataRequestedSampleCount = 0;
+        logDataAcquiredSampleCount  = 0;
 
         % flags
         isReqestedNewZero   = false;
@@ -154,9 +155,16 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             % if a data save is requested, stream raw data binary file for later processing
             if app.isRequestedDataLog
-                % TODO: write to open binary file until enough data has been
-                % collected then process data file outside the callback
-                % function
+                % TODO: BUG fclose and fwrite throw invalid file identifier
+                % latestData = [timestamps, rawData]';
+                % app.logDataAcquiredSampleCount = app.logDataAcquiredSampleCount + length(latestData);
+                % if app.logDataAcquiredSampleCount > app.logDataRequestedSampleCount
+                %     app.isRequestedDataLog = 'false';
+                %     app.isDoneDataLog      = 'true';
+                %     fclose(app.tempBinFileHandle);
+                % else
+                %     fwrite(app.tempBinFileHandle, latestData, 'double');
+                % end
             end
 
             % apply calibrations/process
@@ -198,7 +206,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                     app.statusMsgBox.Value = "Updating zero offsets DONE";
                     app.isReqestedNewZero  = false;
                     app.isDoneZeroTaken    = true;
-                    updateGUIZeroStatus(app,app.isDoneZeroTaken);
+                    updateGUIzeroStatus(app,app.isDoneZeroTaken);
 
                     % flush buffer
                     app.zeroDataFIFOBuffer = [];
@@ -310,8 +318,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.speedOutFIFOBuffer = [];
         end
         
-        % update zero light on/off
-        function updateGUIZeroStatus(app,zeroDone)
+        % update gui based on zero status
+        function updateGUIzeroStatus(app,zeroDone)
             if zeroDone
                 app.zeroStatusLight.Enable = "on";
                 app.unzeroButton.Enable    = "on";
@@ -323,7 +331,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                 app.rezeroButton.Enable    = "off";
                 app.zeroButton.Enable      = "on";
             end
-        end
+        end        
     end
 
     % Callbacks that handle component events
@@ -333,6 +341,11 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         function startup(app)
             app.statusMsgBox.Value = "Starting turbine dyno program"; pause(2);
             
+            % disable gui elements
+            app.logDataPanel.Enable      = "off";
+            app.brakeControlPanel.Enable = "off";
+            app.liveDisplayPanel.Enable  = "off";
+
             % compute default values if needed
             app.plotPointDensity = round(0.1*app.sampleRate);
             
@@ -344,8 +357,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.brakeVoltageRequestInput.Value   = app.brakeVoltageStartValue;
             app.brakeVoltageCurrentDisplay.Value = app.brakeVoltageStartValue;
             app.logDataDurationInput.Value       = app.logDataMeasureTime;
-            updateGUIZeroStatus(app,app.isDoneZeroTaken);
-
+            updateGUIzeroStatus(app,app.isDoneZeroTaken);
+            
             % initialize graphical objects
             app.livePlotForce  = plot(app.axesLiveForces,nan(1,1),nan(1,3));
             legend(app.axesLiveForces,{'Fx','Fy','Fz'})
@@ -410,12 +423,12 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                 app.zeroData = mean(zeroDataStart,1);                
                 app.statusMsgBox.Value = "Zero measurements DONE"; 
                 app.isDoneZeroTaken = true;
-                updateGUIZeroStatus(app,app.isDoneZeroTaken);
+                updateGUIzeroStatus(app,app.isDoneZeroTaken);
             else                
                 app.zeroData = zeros(1,numel(dqIn.Channels));        
                 app.statusMsgBox.Value = "Zero measurements SKIPPED"; 
                 app.isDoneZeroTaken = false;
-                updateGUIZeroStatus(app,app.isDoneZeroTaken);
+                updateGUIzeroStatus(app,app.isDoneZeroTaken);
             end
             app.zeroDataPrev = app.zeroData;
                                    
@@ -434,6 +447,11 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                 app.statusMsgBox.Value = "Live data acquisition start error";
             end
             
+            % enable gui elements
+            app.logDataPanel.Enable      = "on";
+            app.brakeControlPanel.Enable = "on";
+            app.liveDisplayPanel.Enable   = "on";
+
             % send daq objects to app variables access
             app.sensorDAQ  = dqIn;
             app.controlDAQ = dqOut;
@@ -516,7 +534,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             % set flags and status
             app.isDoneZeroTaken = false;
-            updateGUIZeroStatus(app,app.isDoneZeroTaken)
+            updateGUIzeroStatus(app,app.isDoneZeroTaken)
 
             % reset zeros
             app.zeroData      = zeros(1,numel(app.sensorDAQ.Channels));    app.zeroDataPrev      = app.zeroData;
@@ -572,17 +590,30 @@ classdef turbineDyno_exported < matlab.apps.AppBase
 
         % Button pushed function: logDataRequestButton
         function logDataRequestButtonPushed(app, event)
-            app.isRequestedDataLog = true;
-            app.logDataRequestedSamples = round(app.logDataMeasureTime*app.sensorDAQ.Rate);
-            app.logDataRequestButton.Enable = 'off';
-            app.logDataDurationInput.Enable = 'off';
-            app.statusMsgBox.Value = "Saving data ...";
+            % determine number of samples once (should not be dynamic
+            % unlike buffers for live view
+            app.logDataRequestedSampleCount = round(app.logDataMeasureTime*app.sensorDAQ.Rate);
+            
+            % create temporary file
+            app.tempBinFilepath = '../temp.bin'; % TODO: switch to a temporary file in the user temp folder
+            app.tempBinFileHandle = fopen(app.tempBinFilepath, 'w');
+            app.isDoneDataLog = 'false';
+            assignin('base','fileIDbutton',app.tempBinFileHandle)
+
+            % update status message
+            if app.tempBinFileHandle == -1
+                app.statusMsgBox.Value = "Saving data ERROR: unable to open file";
+            else    
+                app.statusMsgBox.Value = "Saving data ...";
+                app.isRequestedDataLog = true;
+            end
+
         end
 
         % Button pushed function: logDataCancelButton
         function logDataCancelButtonPushed(app, event)
             app.isRequestedDataLog = false;
-            app.statusMsgBox.Value = "Saving data STOPPED";
+            app.statusMsgBox.Value = "Saving data INTERRUPTED";
         end
 
         % Value changed function: logDataDurationInput
@@ -674,69 +705,69 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.ProgramstatusLabel.Position = [1047 161 127 23];
             app.ProgramstatusLabel.Text = 'Program status';
 
-            % Create LivedisplayPanel
-            app.LivedisplayPanel = uipanel(app.UIFigure);
-            app.LivedisplayPanel.Title = 'Live display settings';
-            app.LivedisplayPanel.FontWeight = 'bold';
-            app.LivedisplayPanel.FontSize = 14;
-            app.LivedisplayPanel.Position = [18 12 627 93];
+            % Create liveDisplayPanel
+            app.liveDisplayPanel = uipanel(app.UIFigure);
+            app.liveDisplayPanel.Title = 'Live display settings';
+            app.liveDisplayPanel.FontWeight = 'bold';
+            app.liveDisplayPanel.FontSize = 14;
+            app.liveDisplayPanel.Position = [18 12 627 93];
 
             % Create liveDisplayDensityLabel
-            app.liveDisplayDensityLabel = uilabel(app.LivedisplayPanel);
+            app.liveDisplayDensityLabel = uilabel(app.liveDisplayPanel);
             app.liveDisplayDensityLabel.HorizontalAlignment = 'right';
             app.liveDisplayDensityLabel.Position = [9 39 40 22];
             app.liveDisplayDensityLabel.Text = 'density';
 
             % Create liveDisplayDensityInput
-            app.liveDisplayDensityInput = uieditfield(app.LivedisplayPanel, 'numeric');
+            app.liveDisplayDensityInput = uieditfield(app.liveDisplayPanel, 'numeric');
             app.liveDisplayDensityInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayDensityInputValueChanged, true);
             app.liveDisplayDensityInput.Position = [63 36 40 28];
 
             % Create windowsEditFieldLabel
-            app.windowsEditFieldLabel = uilabel(app.LivedisplayPanel);
+            app.windowsEditFieldLabel = uilabel(app.liveDisplayPanel);
             app.windowsEditFieldLabel.HorizontalAlignment = 'right';
             app.windowsEditFieldLabel.Position = [2 9 57 22];
             app.windowsEditFieldLabel.Text = 'window [s]';
 
             % Create liveDisplayTimeWindowInput
-            app.liveDisplayTimeWindowInput = uieditfield(app.LivedisplayPanel, 'numeric');
+            app.liveDisplayTimeWindowInput = uieditfield(app.liveDisplayPanel, 'numeric');
             app.liveDisplayTimeWindowInput.ValueChangedFcn = createCallbackFcn(app, @liveDisplayTimeWindowInputValueChanged, true);
             app.liveDisplayTimeWindowInput.Position = [63 6 40 28];
 
             % Create zeroButton
-            app.zeroButton = uibutton(app.LivedisplayPanel, 'push');
+            app.zeroButton = uibutton(app.liveDisplayPanel, 'push');
             app.zeroButton.ButtonPushedFcn = createCallbackFcn(app, @zeroButtonPushed, true);
             app.zeroButton.BackgroundColor = [0.2902 0.8588 0.251];
             app.zeroButton.Position = [113 6 51 28];
             app.zeroButton.Text = 'Zero';
 
             % Create unzeroButton
-            app.unzeroButton = uibutton(app.LivedisplayPanel, 'push');
+            app.unzeroButton = uibutton(app.liveDisplayPanel, 'push');
             app.unzeroButton.ButtonPushedFcn = createCallbackFcn(app, @unzeroButtonPushed, true);
             app.unzeroButton.BackgroundColor = [0.9294 0.6941 0.1255];
             app.unzeroButton.Position = [226 6 57 28];
             app.unzeroButton.Text = 'Unzero';
 
             % Create zerodurationsEditFieldLabel
-            app.zerodurationsEditFieldLabel = uilabel(app.LivedisplayPanel);
+            app.zerodurationsEditFieldLabel = uilabel(app.liveDisplayPanel);
             app.zerodurationsEditFieldLabel.HorizontalAlignment = 'right';
             app.zerodurationsEditFieldLabel.Position = [113 40 91 22];
             app.zerodurationsEditFieldLabel.Text = 'zero duration [s]';
 
             % Create zeroDurationInput
-            app.zeroDurationInput = uieditfield(app.LivedisplayPanel, 'numeric');
+            app.zeroDurationInput = uieditfield(app.liveDisplayPanel, 'numeric');
             app.zeroDurationInput.ValueChangedFcn = createCallbackFcn(app, @zeroDurationInputValueChanged, true);
             app.zeroDurationInput.Position = [220 38 63 27];
 
             % Create rezeroButton
-            app.rezeroButton = uibutton(app.LivedisplayPanel, 'push');
+            app.rezeroButton = uibutton(app.liveDisplayPanel, 'push');
             app.rezeroButton.ButtonPushedFcn = createCallbackFcn(app, @rezeroButtonPushed, true);
             app.rezeroButton.BackgroundColor = [0.8706 0.3294 0];
             app.rezeroButton.Position = [169 6 52 28];
             app.rezeroButton.Text = 'Rezero';
 
             % Create resetButton
-            app.resetButton = uibutton(app.LivedisplayPanel, 'push');
+            app.resetButton = uibutton(app.liveDisplayPanel, 'push');
             app.resetButton.ButtonPushedFcn = createCallbackFcn(app, @resetButtonPushed, true);
             app.resetButton.BackgroundColor = [1 0 0];
             app.resetButton.FontSize = 18;
@@ -746,7 +777,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.resetButton.Text = 'RESET';
 
             % Create clearButton
-            app.clearButton = uibutton(app.LivedisplayPanel, 'push');
+            app.clearButton = uibutton(app.liveDisplayPanel, 'push');
             app.clearButton.ButtonPushedFcn = createCallbackFcn(app, @clearButtonPushed, true);
             app.clearButton.BackgroundColor = [0.9294 0.6941 0.1255];
             app.clearButton.FontSize = 18;
@@ -756,7 +787,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.clearButton.Text = 'CLEAR';
 
             % Create zeroStatusLight
-            app.zeroStatusLight = uilamp(app.LivedisplayPanel);
+            app.zeroStatusLight = uilamp(app.liveDisplayPanel);
             app.zeroStatusLight.Position = [291 12 44 43];
             app.zeroStatusLight.Color = [0.2902 0.8588 0.251];
 
