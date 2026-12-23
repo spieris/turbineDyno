@@ -10,6 +10,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
     properties (Access = public)
         UIFigure                      matlab.ui.Figure
         logDataPanel                  matlab.ui.container.Panel
+        logDataDurationInput          matlab.ui.control.NumericEditField
+        logDataDurationInputLabel     matlab.ui.control.Label
         logDataCancelButton           matlab.ui.control.Button
         logDataRequestButton          matlab.ui.control.Button
         brakeControlPanel             matlab.ui.container.Panel
@@ -126,7 +128,9 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         % save data
         tempBinFilepath
         tempBinFileHandle
-        
+        logDataMeasureTime = 10 % [sec]
+        logDataRequestedSamples
+
         % flags
         isReqestedNewZero   = false;
         isDoneZeroTaken     = false;
@@ -194,7 +198,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                     app.statusMsgBox.Value = "Updating zero offsets DONE";
                     app.isReqestedNewZero  = false;
                     app.isDoneZeroTaken    = true;
-                    updateStatusZeroLight(app,app.isDoneZeroTaken);
+                    updateGUIZeroStatus(app,app.isDoneZeroTaken);
 
                     % flush buffer
                     app.zeroDataFIFOBuffer = [];
@@ -307,11 +311,17 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         end
         
         % update zero light on/off
-        function updateStatusZeroLight(app,zeroDone)
+        function updateGUIZeroStatus(app,zeroDone)
             if zeroDone
                 app.zeroStatusLight.Enable = "on";
+                app.unzeroButton.Enable    = "on";
+                app.rezeroButton.Enable    = "on";
+                app.zeroButton.Enable      = "off";
             else
                 app.zeroStatusLight.Enable = "off";
+                app.unzeroButton.Enable    = "off";
+                app.rezeroButton.Enable    = "off";
+                app.zeroButton.Enable      = "on";
             end
         end
     end
@@ -333,7 +343,8 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.liveDisplayTimeWindowInput.Value = app.liveViewTimeWindow;
             app.brakeVoltageRequestInput.Value   = app.brakeVoltageStartValue;
             app.brakeVoltageCurrentDisplay.Value = app.brakeVoltageStartValue;
-            app.zeroStatusLight.Enable           = "off";
+            app.logDataDurationInput.Value       = app.logDataMeasureTime;
+            updateGUIZeroStatus(app,app.isDoneZeroTaken);
 
             % initialize graphical objects
             app.livePlotForce  = plot(app.axesLiveForces,nan(1,1),nan(1,3));
@@ -399,12 +410,12 @@ classdef turbineDyno_exported < matlab.apps.AppBase
                 app.zeroData = mean(zeroDataStart,1);                
                 app.statusMsgBox.Value = "Zero measurements DONE"; 
                 app.isDoneZeroTaken = true;
-                updateStatusZeroLight(app,app.isDoneZeroTaken);
+                updateGUIZeroStatus(app,app.isDoneZeroTaken);
             else                
                 app.zeroData = zeros(1,numel(dqIn.Channels));        
                 app.statusMsgBox.Value = "Zero measurements SKIPPED"; 
                 app.isDoneZeroTaken = false;
-                updateStatusZeroLight(app,app.isDoneZeroTaken);
+                updateGUIZeroStatus(app,app.isDoneZeroTaken);
             end
             app.zeroDataPrev = app.zeroData;
                                    
@@ -505,7 +516,7 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             
             % set flags and status
             app.isDoneZeroTaken = false;
-            updateStatusZeroLight(app,app.isDoneZeroTaken)
+            updateGUIZeroStatus(app,app.isDoneZeroTaken)
 
             % reset zeros
             app.zeroData      = zeros(1,numel(app.sensorDAQ.Channels));    app.zeroDataPrev      = app.zeroData;
@@ -562,11 +573,24 @@ classdef turbineDyno_exported < matlab.apps.AppBase
         % Button pushed function: logDataRequestButton
         function logDataRequestButtonPushed(app, event)
             app.isRequestedDataLog = true;
+            app.logDataRequestedSamples = round(app.logDataMeasureTime*app.sensorDAQ.Rate);
+            app.logDataRequestButton.Enable = 'off';
+            app.logDataDurationInput.Enable = 'off';
+            app.statusMsgBox.Value = "Saving data ...";
         end
 
         % Button pushed function: logDataCancelButton
         function logDataCancelButtonPushed(app, event)
             app.isRequestedDataLog = false;
+            app.statusMsgBox.Value = "Saving data STOPPED";
+        end
+
+        % Value changed function: logDataDurationInput
+        function logDataDurationInputValueChanged(app, event)
+            value = round(app.logDataDurationInput.Value);
+            app.logDataMeasureTime = value;
+            app.logDataDurationInput.Value = value;
+            app.statusMsgBox.Value = "Data log duration changed.";
         end
     end
 
@@ -815,6 +839,17 @@ classdef turbineDyno_exported < matlab.apps.AppBase
             app.logDataCancelButton.FontColor = [1 1 1];
             app.logDataCancelButton.Position = [528 6 114 54];
             app.logDataCancelButton.Text = {'CANCEL'; 'SAVE'};
+
+            % Create logDataDurationInputLabel
+            app.logDataDurationInputLabel = uilabel(app.logDataPanel);
+            app.logDataDurationInputLabel.HorizontalAlignment = 'right';
+            app.logDataDurationInputLabel.Position = [12 37 66 22];
+            app.logDataDurationInputLabel.Text = 'Duration [s]';
+
+            % Create logDataDurationInput
+            app.logDataDurationInput = uieditfield(app.logDataPanel, 'numeric');
+            app.logDataDurationInput.ValueChangedFcn = createCallbackFcn(app, @logDataDurationInputValueChanged, true);
+            app.logDataDurationInput.Position = [93 33 69 30];
 
             % Show the figure after all components are created
             app.UIFigure.Visible = 'on';
